@@ -11,9 +11,9 @@ def reshapeStockholm(sthlm):
 
     out["location"] = sthlm["fk_id"]
 
-    out["speeds"] = sthlm["speed"] * 3.6
+    out["speeds"] = sthlm["speed"] * 3.6 #m/s to km/h
 
-    out["flow"] = sthlm["flow"]
+    out["flow"] = sthlm["flow"] 
 
     return out
 
@@ -21,7 +21,7 @@ def reshapeStockholm(sthlm):
 def reshapeNashville(nv, lane_mean=False, to_kmh=False, to_minute=False):
     if(lane_mean):
         # Transfer model
-        #mean speed & volume
+        #Mean speed and flow for all 4 lanes. 
         speeds = []
         volumes = []
         for lane in [1,2,3,4]:
@@ -37,21 +37,41 @@ def reshapeNashville(nv, lane_mean=False, to_kmh=False, to_minute=False):
         # Main model
         rename = {}
         for lane in [1,2,3,4]:
-            #magic stuff happens
             rename[f"lane{lane}_speed"] = f"speed_{lane}"
             rename[f"lane{lane}_occ"] = f"occ_{lane}"
             rename[f"lane{lane}_volume"] = f"volume_{lane}"
 
         temp = nv.rename(columns=rename)
-        out = pd.wide_to_long(temp, ["speed","volume","occ",],nv["unix_time"], lane, sep='_', suffix='\\d+')
+        #One row per lane 
+        out = pd.wide_to_long(temp, stubnames=["speed","volume","occ",],i=["unix_time", "milemarker"], j="lane", sep='_', suffix='\\d+').reset_index()
         
+    #switch to km/h 
     if(to_kmh):
-        out["speed"] = out["speed"]*1,609344 
+        out["speed"] = out["speed"]*1.609344 
 
-    #if(to_minute):
-        
+    #keep measurements with one minute intervals
+    if(to_minute):
+        out = out[out["unix_time"] % 60 == 0]
+
     return out
 
+def makeWindows(dataset, value_cols, otherImportantCols, num_lags, sec_apart, time_col="unix_time"):
+    # sortera till rätt ordning?? 
+    data = dataset.sort_values(otherImportantCols + [time_col]).copy()
+    # group by otherImportantCols? 
+    group = data.groupby(otherImportantCols)
+    # create lags
+    for x in range(1,num_lags+1):
+        for col in value_cols:
+            data[f"{col}_lag{x}"] = group[col].shift(x)
+        # magic happens
+    data["start_time"] = data["unix_time"].shift(num_lags)
+    #kontroll att fönster är sammanhängande?? 
+    # ta bort rader med missing values och gaps
+    validWindows = (data["unix_time"]-data["start_time"] == num_lags*sec_apart)
+    
+    return data[validWindows].dropna()
+    
 def main():
         # --- Hämta Nashville ---
     url = "https://media.githubusercontent.com/media/acoursey3/freeway-anomaly-data/refs/heads/main/nashville_freeway_anomaly.csv"
@@ -76,6 +96,7 @@ def main():
     test_days = days[16:20]
     main_nashville = reshapeNashville(nv)
     print(main_nashville.head())
-    #transfer_nashville = reshapeNashville(nv, lane_mean=True, to_kmh=True, to_minut =True)
+    transfer_nashville = reshapeNashville(nv, lane_mean=True, to_kmh=True, to_minute =True)
+    print(transfer_nashville.head())
 
 main()
