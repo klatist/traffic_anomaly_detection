@@ -1,4 +1,8 @@
 import pandas as pd
+import numpy as np
+from sklearn.neural_network import MLPRegressor
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
 
 # --- Reshape data 
 def reshapeStockholm(sthlm):
@@ -68,26 +72,64 @@ def makeWindows(dataset, value_cols, otherImportantCols, num_lags, sec_apart, ti
     data["start_time"] = data["unix_time"].shift(num_lags)
     #kontroll att fönster är sammanhängande?? 
     # ta bort rader med missing values och gaps
-    validWindows = (data["unix_time"]-data["start_time"] == num_lags*sec_apart)
+    valid_windows = (data["unix_time"]-data["start_time"] == num_lags*sec_apart)
+    return data[valid_windows].dropna()
+
+def remove_near_crash(windows, events_to_remove, time_margin=1800):
+    keep = windows["unix_time"].apply(lambda t: (abs(events_to_remove - t) >= time_margin).all())
     
-    return data[validWindows].dropna()
-    
+    return windows[keep]
+
+def model(X, y):
+    model = make_pipeline(
+        StandardScaler(),
+        MLPRegressor(
+            hidden_layer_sizes=(32, 16),
+            activation="relu",
+            solver="adam",
+            batch_size=256,
+
+            max_iter=50,
+            early_stopping=False,
+            random_state=42,
+        ),
+    )
+
+    model.fit(X,y)
+    return model
+
+def model_prediction(model, X):
+    return model.predict(X)
+
+def median_baseline(train_data, windows):
+    data = train_data.copy()
+    # omvandla till kvart??
+    data["time_bin"] = (data["time_of_day"]*4).astype(int) #antal kvartar sen 00:00
+    data = data.groupby(["milemarker", "lane", "time_bin"])
+    medians = data["speed"].median().reset_index()
+    medians.rename(columns={"speed" : "median_speed"})
+    # prediction / match 
+            
+def latest_speed_baseline(windows):
+
+    return windows["speed_lag1"]
+
 def main():
         # --- Hämta Nashville ---
     url = "https://media.githubusercontent.com/media/acoursey3/freeway-anomaly-data/refs/heads/main/nashville_freeway_anomaly.csv"
     nv = pd.read_csv(url)
     # --- Kontroll ---
-    print(nv.shape)
-    print(nv.head())
+    #print(nv.shape)
+    #print(nv.head())
 
     # --- Hämta Stockholm ---
     sthlm = pd.read_csv("mcs_1159_1162_oct2018.csv", parse_dates=["date"])
 
     # --- Split crash times och label times
     crash_times = nv.loc[nv['crash_record'] == 1, "unix_time"].unique()
-    print(len(crash_times))
+    #print(len(crash_times))
     label_times = nv.loc[nv['human_label'] == 1, "unix_time"].unique()
-    print(len(label_times))
+    #print(len(label_times))
 
     # --- Split up to days
     days = sorted(nv["day"].unique())
@@ -95,8 +137,48 @@ def main():
     eval_days = days[12:16]
     test_days = days[16:20]
     main_nashville = reshapeNashville(nv)
-    print(main_nashville.head())
+    #print(main_nashville.head())
     transfer_nashville = reshapeNashville(nv, lane_mean=True, to_kmh=True, to_minute =True)
-    print(transfer_nashville.head())
+    #print(transfer_nashville.head())
+
+    windows_nashville = makeWindows(main_nashville, ["speed", "volume", "occ"], ["milemarker", "lane", "day"], num_lags=20, sec_apart=30)
+    local_time= pd.to_datetime(windows_nashville["unix_time"], unit="s", utc=True).dt.tz_localize("Amerca/Chicago")
+    windows_nashville["time_of_day"] = local_time.dt.hour + local_time.dt.minute / 60 + local_time.dt.second / 3600
+    train_windows = windows_nashville[windows_nashville["day"].isin(train_days)]
+    eval_windows = windows_nashville[windows_nashville["day"].isin(eval_days)]
+    test_windows = windows_nashville[windows_nashville["day"].isin(test_days)]
+    # remove windows near crashes from train windows
+    #print(windows_nashville.shape) # ska va högst 3 920 grupper × 940 fönster ≈ 3,7 miljoner
+    #check om det finns några null värden, ska inte finnas
+    #print(windows_nashville.isna().sum().sum()) 
+    #check för fönsterlängd, ska va 600
+    #print((windows_nashville["unix_time"] - windows_nashville["start_time"]).unique())
+    events = np.concatenate([crash_times, label_times])
+    #print(len(train_windows))
+    train = remove_near_crash(train_windows, events)
+    train = train.head(20)
+    #print(len(train))
+    print(train[["unix_time", "speed", "speed_lag1", "speed_lag2", "speed_lag3"]].head())
+    print(windows_nashville["time_of_day"].head())
+
+    # dela upp windows data till x och y för modell
+    input_cols = [] # lags-kolumner + time of day?
+    input_cols.append(windows_nashville["time_of_day"])
+    for col in windows_nashville.columns:
+        if "lag" in col:
+            input_cols.append(col)
+
+    X_train, y_train = train[input_cols], train["speed"]
+    X_eval, y_eval = eval_windows[input_cols], eval_windows["speed"]
+    X_test, y_test = test_windows[input_cols], test_windows["speed"]
+
+    model = model(X_train, y_train)
+    speed_eval = model_prediction(model, X_eval)
+    speed_test = model_prediction(model, X_test)
+
+    #mean absolute error jämför model prediction med y_eval o y_test
+    # anomaly score grej :)
+    
+    # välj ut sample från train för att ha mindre ?
 
 main()
