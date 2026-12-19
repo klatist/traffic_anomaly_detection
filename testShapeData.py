@@ -107,8 +107,23 @@ def median_baseline(train_data, windows):
     data["time_bin"] = (data["time_of_day"]*4).astype(int) #antal kvartar sen 00:00
     data = data.groupby(["milemarker", "lane", "time_bin"])
     medians = data["speed"].median().reset_index()
-    medians.rename(columns={"speed" : "median_speed"})
+    medians.rename(columns={"speed" : "median_pred"})
     # prediction / match 
+    windows = windows.copy()
+    windows["time_bin"] = (windows["time_of_day"]*4).astype(int)
+    merged = medians.merge(
+        windows, 
+        on=["milemarker", "lane", "time_bin"],
+        how ="inner"
+    )
+    prediction = merged["median_pred"]
+    #index matchning??
+    prediction.index = windows.index
+    return prediction
+
+def anomaly_score(speed, predicted_speed):
+
+    
             
 def latest_speed_baseline(windows):
 
@@ -142,7 +157,7 @@ def main():
     #print(transfer_nashville.head())
 
     windows_nashville = makeWindows(main_nashville, ["speed", "volume", "occ"], ["milemarker", "lane", "day"], num_lags=20, sec_apart=30)
-    local_time= pd.to_datetime(windows_nashville["unix_time"], unit="s", utc=True).dt.tz_localize("Amerca/Chicago")
+    local_time= pd.to_datetime(windows_nashville["unix_time"], unit="s", utc=True).dt.tz_convert("America/Chicago")
     windows_nashville["time_of_day"] = local_time.dt.hour + local_time.dt.minute / 60 + local_time.dt.second / 3600
     train_windows = windows_nashville[windows_nashville["day"].isin(train_days)]
     eval_windows = windows_nashville[windows_nashville["day"].isin(eval_days)]
@@ -162,8 +177,7 @@ def main():
     print(windows_nashville["time_of_day"].head())
 
     # dela upp windows data till x och y för modell
-    input_cols = [] # lags-kolumner + time of day?
-    input_cols.append(windows_nashville["time_of_day"])
+    input_cols = ["time_of_day"] # lags-kolumner + time of day?
     for col in windows_nashville.columns:
         if "lag" in col:
             input_cols.append(col)
@@ -172,9 +186,15 @@ def main():
     X_eval, y_eval = eval_windows[input_cols], eval_windows["speed"]
     X_test, y_test = test_windows[input_cols], test_windows["speed"]
 
+    # Model 
     model = model(X_train, y_train)
-    speed_eval = model_prediction(model, X_eval)
-    speed_test = model_prediction(model, X_test)
+    eval_windows["model_pred"] = model_prediction(model, X_eval)
+    test_windows["model_pred"] = model_prediction(model, X_test)
+
+    # Baseline: latest speed
+    eval_windows["latest_pred"] = latest_speed_baseline(eval_windows)
+    test_windows["latest_pred"] = latest_speed_baseline(test_windows)
+
 
     #mean absolute error jämför model prediction med y_eval o y_test
     # anomaly score grej :)
