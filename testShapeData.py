@@ -106,23 +106,26 @@ def median_baseline(train_data, windows):
     # omvandla till kvart??
     data["time_bin"] = (data["time_of_day"]*4).astype(int) #antal kvartar sen 00:00
     data = data.groupby(["milemarker", "lane", "time_bin"])
-    medians = data["speed"].median().reset_index()
-    medians.rename(columns={"speed" : "median_pred"})
+    medians = data["speed"].median()
+    medians_dict = medians.to_dict()
+    #medians = medians.rename(columns={"speed" : "median_pred"})
     # prediction / match 
-    windows = windows.copy()
-    windows["time_bin"] = (windows["time_of_day"]*4).astype(int)
-    merged = medians.merge(
-        windows, 
-        on=["milemarker", "lane", "time_bin"],
-        how ="inner"
-    )
-    prediction = merged["median_pred"]
+    time_bins = (windows["time_of_day"]*4).astype(int)
+    keys = zip(windows["milemarker"], windows["lane"], time_bins)
+    prediction = []
+    for k in keys:
+        prediction.append(medians_dict.get(k))
+    #merged = medians.merge(
+       # windows, 
+        #on=["milemarker", "lane", "time_bin"],
+        #how ="inner"
+    #)
+    #prediction = merged["median_pred"]
     #index matchning??
-    prediction.index = windows.index
-    return prediction
+    return pd.Series(prediction, index=windows.index)
 
 def anomaly_score(speed, predicted_speed):
-
+    return np.maximum(0, predicted_speed - speed)
     
             
 def latest_speed_baseline(windows):
@@ -195,10 +198,19 @@ def main():
     eval_windows["latest_pred"] = latest_speed_baseline(eval_windows)
     test_windows["latest_pred"] = latest_speed_baseline(test_windows)
 
+    # Baseline: median speed
+    eval_windows["median_pred"] = median_baseline(train, eval_windows)
+    eval_windows["median_pred"] = median_baseline(train,test_windows)
+
+
 
     #mean absolute error jämför model prediction med y_eval o y_test
     # anomaly score grej :)
-    
+    eval_windows["model_score"] = anomaly_score(y_eval, eval_windows["model_pred"])
+    eval_windows["latest_score"] = anomaly_score(y_eval, eval_windows["latest_pred"])
+    eval_windows["median_score"] = anomaly_score(y_eval, eval_windows["median_pred"])
+
+
     # välj ut sample från train för att ha mindre ?
 
 main()
