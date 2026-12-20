@@ -3,6 +3,7 @@ import numpy as np
 from sklearn.neural_network import MLPRegressor
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
+from sklearn.metrics import mean_absolute_error
 
 #Reshape stockholm data
 #day, unix time, location, speeds (km/h), flow (cars per hour)
@@ -91,7 +92,7 @@ def remove_near_crash(windows, events_to_remove, time_margin=1800):
     return windows[keep]
 
 #train the model with correct y
-def model(X, y):
+def train_model(X, y):
     model = make_pipeline(
         StandardScaler(),
         MLPRegressor(
@@ -145,6 +146,22 @@ def latest_speed_baseline(windows):
 #return the difference between predicted speed and actual speed, if actual speed > return 0
 def anomaly_score(speed, predicted_speed):
     return np.maximum(0, predicted_speed - speed)
+
+# returns list of time stamps that has exceeded alert threshold ?
+def get_alerts(max_score, threshold, cooldown=300):
+    alerts = []
+    prev_alert = None
+    for time, score in max_score.sort_index().items():
+        if score > threshold:
+            if prev_alert is None or time-prev_alert >= cooldown:
+                alerts.append(time)
+                prev_alert = time
+    return alerts
+
+# returns matched crash reports, unmatched and alert timing ? 
+def match_alerts(alerts, crash_times, window=600):
+
+    return 0
     
 def main():
         # --- Hämta Nashville ---
@@ -188,7 +205,8 @@ def main():
     events = np.concatenate([crash_times, label_times])
     #print(len(train_windows))
     train = remove_near_crash(train_windows, events)
-    train = train.head(20)
+    train_small = train.head(20)
+    train_sample = train.sample(n=100000, random_state=42)
     #print(len(train))
     print(train[["unix_time", "speed", "speed_lag1", "speed_lag2", "speed_lag3"]].head())
     print(windows_nashville["time_of_day"].head())
@@ -199,12 +217,12 @@ def main():
         if "lag" in col:
             input_cols.append(col)
 
-    X_train, y_train = train[input_cols], train["speed"]
+    X_train, y_train = train_sample[input_cols], train_sample["speed"]
     X_eval, y_eval = eval_windows[input_cols], eval_windows["speed"]
     X_test, y_test = test_windows[input_cols], test_windows["speed"]
 
     # Model 
-    model = model(X_train, y_train)
+    model = train_model(X_train, y_train)
     eval_windows["model_pred"] = model_prediction(model, X_eval)
     test_windows["model_pred"] = model_prediction(model, X_test)
 
@@ -214,8 +232,8 @@ def main():
 
     # Baseline: median speed
     eval_windows["median_pred"] = median_baseline(train, eval_windows)
-    eval_windows["median_pred"] = median_baseline(train,test_windows)
-
+    test_windows["median_pred"] = median_baseline(train,test_windows)
+    #print(eval_windows["median_pred"].head(20))
 
 
     #mean absolute error jämför model prediction med y_eval o y_test
@@ -224,7 +242,17 @@ def main():
     eval_windows["latest_score"] = anomaly_score(y_eval, eval_windows["latest_pred"])
     eval_windows["median_score"] = anomaly_score(y_eval, eval_windows["median_pred"])
 
+    #print("Mean absolute error median: ", mean_abso[lute_error(y_, "latest_score", "median_score"]eval, eval_windows["median_pre, axis=0d"]))
+    # välj ut sample från train
+ #för att ha mindre ?
+    eval_windows[["model_score", "latest_score", "median_score"]].describe()
+    score_quartile = np.quantile(eval_windows[["model_score", "latest_score", "median_score"]], np.linspace(0.99, 0.9999, 20), axis=0)   
+    print(score_quartile)
+    threshhold_candidates_model = [1.78, 2.21, 3.44, 6.34]
+    threshhold_candidates_latest = [1.78, 2.21, 3.44, 6.34]
+    threshhold_candidates_median = [1.78, 2.21, 3.44, 6.34]
 
-    # välj ut sample från train för att ha mindre ?
+    
+    max_score_model = eval_windows.groupby("unix_time")["model_score"].max()
 
 main()
