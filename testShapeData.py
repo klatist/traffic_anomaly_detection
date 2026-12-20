@@ -4,7 +4,8 @@ from sklearn.neural_network import MLPRegressor
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-# --- Reshape data 
+#Reshape stockholm data
+#day, unix time, location, speeds (km/h), flow (cars per hour)
 def reshapeStockholm(sthlm):
     out = pd.DataFrame()
     # extract day??
@@ -21,7 +22,11 @@ def reshapeStockholm(sthlm):
 
     return out
 
-
+#Reshape nashville data
+#lane mean:
+#day, unix_time, location(previously milemarker), speed (avreage of 4 lanes), flow (avreage of 4 lanes car per hour)
+#main model:
+#day, unix_time, milemarker, speed (mile per hour), volume(car per 30 sec), occupancy, lane, human_label,crash_record 
 def reshapeNashville(nv, lane_mean=False, to_kmh=False, to_minute=False):
     if(lane_mean):
         # Transfer model
@@ -39,6 +44,7 @@ def reshapeNashville(nv, lane_mean=False, to_kmh=False, to_minute=False):
         
     else:
         # Main model
+        #one row per lane
         rename = {}
         for lane in [1,2,3,4]:
             rename[f"lane{lane}_speed"] = f"speed_{lane}"
@@ -46,7 +52,6 @@ def reshapeNashville(nv, lane_mean=False, to_kmh=False, to_minute=False):
             rename[f"lane{lane}_volume"] = f"volume_{lane}"
 
         temp = nv.rename(columns=rename)
-        #One row per lane 
         out = pd.wide_to_long(temp, stubnames=["speed","volume","occ",],i=["unix_time", "milemarker"], j="lane", sep='_', suffix='\\d+').reset_index()
         
     #switch to km/h 
@@ -58,28 +63,34 @@ def reshapeNashville(nv, lane_mean=False, to_kmh=False, to_minute=False):
         out = out[out["unix_time"] % 60 == 0]
 
     return out
-
+#make the windows for training
+#20 lags 
 def makeWindows(dataset, value_cols, otherImportantCols, num_lags, sec_apart, time_col="unix_time"):
-    # sortera till rätt ordning?? 
+    #Sort on milemarker, lane, day + unix_time to get chronological order
     data = dataset.sort_values(otherImportantCols + [time_col]).copy()
-    # group by otherImportantCols? 
+    # group by otherImportantCols milemarker, lane, day
     group = data.groupby(otherImportantCols)
-    # create lags
+    
+    # create 20 lags as columns 
     for x in range(1,num_lags+1):
         for col in value_cols:
             data[f"{col}_lag{x}"] = group[col].shift(x)
-        # magic happens
+    
+    #starttime is the 20th lag
     data["start_time"] = data["unix_time"].shift(num_lags)
-    #kontroll att fönster är sammanhängande?? 
-    # ta bort rader med missing values och gaps
+
+    #check if the window is 20 consecutive lags
     valid_windows = (data["unix_time"]-data["start_time"] == num_lags*sec_apart)
+
+    #remove rows with empty values
     return data[valid_windows].dropna()
 
+#remove windows that is 30 min from crash or human lable
 def remove_near_crash(windows, events_to_remove, time_margin=1800):
     keep = windows["unix_time"].apply(lambda t: (abs(events_to_remove - t) >= time_margin).all())
-    
     return windows[keep]
 
+#train the model with correct y
 def model(X, y):
     model = make_pipeline(
         StandardScaler(),
@@ -98,9 +109,11 @@ def model(X, y):
     model.fit(X,y)
     return model
 
+#return prediction of y
 def model_prediction(model, X):
     return model.predict(X)
 
+#returns the median speed (mile per hour) for each window
 def median_baseline(train_data, windows):
     data = train_data.copy()
     # omvandla till kvart??
@@ -124,14 +137,15 @@ def median_baseline(train_data, windows):
     #index matchning??
     return pd.Series(prediction, index=windows.index)
 
-def anomaly_score(speed, predicted_speed):
-    return np.maximum(0, predicted_speed - speed)
-    
-            
+#returns a column with the previous speeds for each window
 def latest_speed_baseline(windows):
 
     return windows["speed_lag1"]
 
+#return the difference between predicted speed and actual speed, if actual speed > return 0
+def anomaly_score(speed, predicted_speed):
+    return np.maximum(0, predicted_speed - speed)
+    
 def main():
         # --- Hämta Nashville ---
     url = "https://media.githubusercontent.com/media/acoursey3/freeway-anomaly-data/refs/heads/main/nashville_freeway_anomaly.csv"
