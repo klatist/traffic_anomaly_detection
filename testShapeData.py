@@ -160,8 +160,40 @@ def get_alerts(max_score, threshold, cooldown=300):
 
 # returns matched crash reports, unmatched and alert timing ? 
 def match_alerts(alerts, crash_times, window=600):
+    matched, unmatched, timing = 0, 0, []
+    remaining_crashes = list(crash_times) # kopiera crash times som en lista så enklare ta bort element
+    for alert in alerts:
+        close = []
+        for crash in remaining_crashes:
+            if abs(alert - crash) < window:
+                close.append(crash)
+        if close:
+            closest = min(close, key=lambda crash: abs(alert-crash))
+            remaining_crashes.remove(closest)
+            matched += 1
+            timing.append(alert-closest)
+        else:   
+            unmatched += 1
+    return matched, unmatched, timing
 
-    return 0
+def choose_threshold(max_score, candidates, crash_times, num_mornings, budget=2):
+    results = []
+    for threshold in candidates:
+        alerts = get_alerts(max_score, threshold)
+        matched, unmatched, timing = match_alerts(alerts, crash_times)
+        results.append({
+                        "threshold": threshold,
+                        "matched": matched,
+                        "unmatched": unmatched,
+                        "unmatched_per_morning": unmatched / num_mornings,
+                    })
+    results = pd.DataFrame(results)
+    print(results)
+    within_budget = results[results["unmatched_per_morning"] <= budget]
+    within_budget.sort_values(by="threshold", ascending=False)
+    best = within_budget.loc[within_budget["matched"].idxmax()]
+
+    return best["threshold"]
     
 def main():
         # --- Hämta Nashville ---
@@ -185,6 +217,10 @@ def main():
     train_days = days[:12]
     eval_days = days[12:16]
     test_days = days[16:20]
+
+    eval_crash_times = nv.loc[(nv["crash_record"] == 1) & (nv["day"].isin(eval_days)), "unix_time"].unique()
+    test_crash_times = nv.loc[(nv["crash_record"] == 1) & (nv["day"].isin(test_days)), "unix_time"].unique()
+
     main_nashville = reshapeNashville(nv)
     #print(main_nashville.head())
     transfer_nashville = reshapeNashville(nv, lane_mean=True, to_kmh=True, to_minute =True)
@@ -246,13 +282,26 @@ def main():
     # välj ut sample från train
  #för att ha mindre ?
     eval_windows[["model_score", "latest_score", "median_score"]].describe()
-    score_quartile = np.quantile(eval_windows[["model_score", "latest_score", "median_score"]], np.linspace(0.99, 0.9999, 20), axis=0)   
-    print(score_quartile)
-    threshhold_candidates_model = [1.78, 2.21, 3.44, 6.34]
-    threshhold_candidates_latest = [1.78, 2.21, 3.44, 6.34]
-    threshhold_candidates_median = [1.78, 2.21, 3.44, 6.34]
-
     
     max_score_model = eval_windows.groupby("unix_time")["model_score"].max()
+    max_score_latest = eval_windows.groupby("unix_time")["latest_score"].max()
+    max_score_median = eval_windows.groupby("unix_time")["median_score"].max()
+
+    #score_quartile = np.quantile(eval_windows[["max_score", "latest_score", "median_score"]], np.linspace(0.99, 0.9999, 20), axis=0)   
+    
+    #print(score_quartile)
+    quantiles =  np.linspace(0.99, 0.9999, 20)
+    threshold_candidates_model = np.quantile(max_score_model, quantiles)
+    threshold_candidates_latest = np.quantile(max_score_latest, quantiles) 
+    threshold_candidates_median = np.quantile(max_score_median, np.linspace(0.7, 0.9999, 20)) 
+    print(threshold_candidates_median)
+
+    threshold_model = choose_threshold(max_score_model, threshold_candidates_model, eval_crash_times, len(eval_days))
+    threshold_latest = choose_threshold(max_score_latest, threshold_candidates_latest, eval_crash_times, len(eval_days))
+    threshold_median = choose_threshold(max_score_median, threshold_candidates_median, eval_crash_times, len(eval_days))
+
+    print("model threshold: ", threshold_model)
+    print("latest speed threshold: ", threshold_latest)
+    print("median threshold: ", threshold_median)
 
 main()
